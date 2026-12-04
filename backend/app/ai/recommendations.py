@@ -37,7 +37,8 @@ def generate_recommendations(
         rec_id += 1
 
     # 2. Content & Impact Recommendations
-    if ats_data.get("breakdown", [{}])[-1].get("score", 100) < 80:
+    breakdown = ats_data.get("breakdown") or []
+    if breakdown and breakdown[-1].get("score", 100) < 80:
         recommendations.append({
             "id": rec_id,
             "type": "content",
