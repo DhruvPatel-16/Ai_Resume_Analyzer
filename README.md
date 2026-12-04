@@ -12,6 +12,14 @@ An end-to-end, production-grade intelligence platform that evaluates candidate r
 
 ---
 
+## Deploy on Vercel with Supabase PostgreSQL
+
+1. In the Supabase dashboard, open the database project and choose **Connect → Transaction pooler**. Copy its PostgreSQL URI (port 6543) and fill in the database password. Percent-encode special characters in the password. Use a dedicated database or a separate Supabase branch for previews.
+2. In the existing Vercel project's **Settings → Environment Variables**, set `DATABASE_URL` to that URI with `sslmode=require`. The integration's `POSTGRES_URL` also works when `DATABASE_URL` is unset. Set `SECRET_KEY` to a private random value, for example the output of `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Apply these variables to their intended environments. Only the FastAPI backend needs them.
+3. Deploy from the repository root using the **Vite** preset and Node.js 22.x. The repository config builds the frontend into `dist` and serves FastAPI under `/api`. Leave `VITE_API_URL` unset. Redeploy after changing environment variables.
+4. Visit `/api/health`. A working installation responds with HTTP 200, `"database": "connected"` and `"database_type": "postgresql"`. The backend creates its tables on first use. The connection user needs to own the application tables. On Supabase these tables use row-level security and the backend enforces account ownership.
+5. Register a test account, upload a small PDF or DOCX, then sign out and back in. Open **History** and download the original. Repeat after a redeploy to verify persistence. Cloud uploads support files up to 4 MiB each. File contents and analysis share the same database.
+
 ## 🌟 Key Features
 
 - **Multi-Format Ingestion**: Robust parsing for `.pdf` (via PyMuPDF / `pypdfium2` fallback) and `.docx` (via `python-docx`) extracting raw text, structured section layout blocks, tables, and page metadata.
