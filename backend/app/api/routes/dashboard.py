@@ -3,22 +3,20 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from backend.app.db.session import get_db
 from backend.app.db.models import User, Resume
-from backend.app.api.deps import get_current_user_optional
+from backend.app.api.deps import get_current_user
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 @router.get("")
 def get_dashboard_summary(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Returns dashboard overview statistics, latest resume details,
     score progression, and high-level health indicators.
     """
-    query = db.query(Resume)
-    if current_user:
-        query = query.filter(Resume.user_id == current_user.id)
+    query = db.query(Resume).filter(Resume.user_id == current_user.id)
     
     all_resumes = query.order_by(Resume.created_at.asc()).all()
     latest_resume = all_resumes[-1] if all_resumes else None

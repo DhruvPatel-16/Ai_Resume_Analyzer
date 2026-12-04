@@ -3,7 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
-from backend.app.db.models import Resume, Job, JobMatch
+from backend.app.db.models import Resume, User
+from backend.app.api.deps import get_current_user
 from backend.app.schemas.job import JobAnalyzeRequest, JobMatchRequest
 from backend.app.matching.job_analyzer import analyze_job_description
 from backend.app.matching.matcher import match_resume_with_job
@@ -24,7 +25,7 @@ def analyze_job(job_in: JobAnalyzeRequest):
     return result
 
 @router.post("/matches")
-def match_job(match_in: JobMatchRequest, db: Session = Depends(get_db)):
+def match_job(match_in: JobMatchRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """
     Compares a candidate's resume with a target job description:
     Computes overall match score, semantic similarity, skill overlaps, and missing skills.
@@ -36,17 +37,13 @@ def match_job(match_in: JobMatchRequest, db: Session = Depends(get_db)):
         )
 
     # Find the target resume
-    resume = None
+    owned = db.query(Resume).filter(Resume.user_id == current_user.id)
     if match_in.resume_id:
-        resume = db.query(Resume).filter(Resume.id == match_in.resume_id).first()
-    
-    if not resume:
-        # Get latest active resume
-        resume = db.query(Resume).filter(Resume.is_active == True).order_by(Resume.created_at.desc()).first()
-    
-    if not resume:
-        # Fallback to any latest resume
-        resume = db.query(Resume).order_by(Resume.created_at.desc()).first()
+        resume = owned.filter(Resume.id == match_in.resume_id).first()
+        if resume is None:
+            raise HTTPException(status_code=404, detail="Resume not found.")
+    else:
+        resume = owned.order_by(Resume.is_active.desc(), Resume.created_at.desc()).first()
 
     # Extract resume data
     if resume and resume.raw_data:

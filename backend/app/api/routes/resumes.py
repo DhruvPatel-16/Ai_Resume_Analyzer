@@ -1,18 +1,18 @@
 import os
 import uuid
 import base64
-import tempfile
-from typing import List, Optional, Dict, Any
+from urllib.parse import quote
+from typing import List, Dict, Any
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone
 
 from backend.app.core.config import settings
-from backend.app.db.session import get_db
+from backend.app.db.session import get_db, on_vercel
 from backend.app.db.models import User, Resume, ResumeSkill, Recommendation
-from backend.app.api.deps import get_current_user_optional
+from backend.app.api.deps import get_current_user
 from backend.app.parsers.pdf_parser import extract_text_from_pdf, PDFParseError
 from backend.app.parsers.docx_parser import extract_text_from_docx, DOCXParseError
 from backend.app.nlp.cleaner import clean_text
@@ -30,7 +30,8 @@ from backend.app.ai.recommendations import generate_recommendations, generate_sk
 router = APIRouter(prefix="/resumes", tags=["Resumes"])
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx"}
-MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
+MAX_FILE_SIZE_MB = min(settings.MAX_FILE_SIZE_MB, 4) if on_vercel else settings.MAX_FILE_SIZE_MB
+MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
 
 def process_resume_content(filename: str, file_bytes: bytes) -> Dict[str, Any]:
     """Orchestrates the entire extraction, parsing, NLP, and ATS scoring pipeline."""
@@ -129,7 +130,7 @@ def process_resume_content(filename: str, file_bytes: bytes) -> Dict[str, Any]:
 async def upload_resume(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Accepts a PDF or DOCX resume, validates it, extracts text and entities,
@@ -144,11 +145,11 @@ async def upload_resume(
             detail="Unsupported file format. Please upload a PDF or DOCX file.",
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_FILE_SIZE + 1)
     if len(file_bytes) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File is too large. Maximum allowed size is 10MB.",
+            detail=f"File is too large. Maximum size is {MAX_FILE_SIZE_MB} MiB.",
         )
 
     try:
@@ -162,36 +163,20 @@ async def upload_resume(
         )
 
     # Persist in DB
-    user_id = current_user.id if current_user else None
+    user_id = current_user.id
     
     # Mark existing resumes inactive if same user
     if user_id:
         db.query(Resume).filter(Resume.user_id == user_id).update({"is_active": False})
 
     resume_id = str(uuid.uuid4())
-    saved_file_path = None
-    try:
-        os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-        saved_file_path = os.path.join(settings.UPLOAD_DIR, f"{resume_id}_{os.path.basename(filename)}")
-        with open(saved_file_path, "wb") as f:
-            f.write(file_bytes)
-    except OSError:
-        # Fallback to ephemeral temp directory on serverless runtimes
-        tmp_dir = tempfile.gettempdir()
-        saved_file_path = os.path.join(tmp_dir, f"{resume_id}_{os.path.basename(filename)}")
-        try:
-            with open(saved_file_path, "wb") as f:
-                f.write(file_bytes)
-        except Exception:
-            saved_file_path = None
-
     resume = Resume(
         id=resume_id,
         user_id=user_id,
         filename=filename,
         file_type=ext.lstrip("."),
         file_size=len(file_bytes),
-        file_path=saved_file_path,
+
         file_data=base64.b64encode(file_bytes).decode("utf-8"),
         extracted_text=analysis_data["extractedText"],
         raw_data=analysis_data,
@@ -199,8 +184,7 @@ async def upload_resume(
         is_active=True,
     )
     db.add(resume)
-    db.commit()
-    db.refresh(resume)
+    db.flush()
 
     # Add resume skills to DB
     for s in analysis_data["technicalSkills"]:
@@ -222,7 +206,7 @@ async def upload_resume(
 async def batch_upload_resumes(
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Accepts multiple PDF or DOCX resumes, processes each through the extraction,
@@ -234,8 +218,7 @@ async def batch_upload_resumes(
             detail="No files provided for batch upload.",
         )
 
-    user_id = current_user.id if current_user else None
-    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+    user_id = current_user.id
 
     successful = []
     failed = []
@@ -253,39 +236,24 @@ async def batch_upload_resumes(
             continue
 
         try:
-            file_bytes = await f.read()
+            file_bytes = await f.read(MAX_FILE_SIZE + 1)
             if len(file_bytes) > MAX_FILE_SIZE:
                 failed.append({
                     "filename": filename,
-                    "error": "File size exceeds 10MB limit.",
+                    "error": f"File exceeds the {MAX_FILE_SIZE_MB} MiB limit.",
                 })
                 continue
 
             analysis_data = process_resume_content(filename, file_bytes)
 
             resume_id = str(uuid.uuid4())
-            saved_file_path = None
-            try:
-                os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-                saved_file_path = os.path.join(settings.UPLOAD_DIR, f"{resume_id}_{os.path.basename(filename)}")
-                with open(saved_file_path, "wb") as out_f:
-                    out_f.write(file_bytes)
-            except OSError:
-                tmp_dir = tempfile.gettempdir()
-                saved_file_path = os.path.join(tmp_dir, f"{resume_id}_{os.path.basename(filename)}")
-                try:
-                    with open(saved_file_path, "wb") as out_f:
-                        out_f.write(file_bytes)
-                except Exception:
-                    saved_file_path = None
-
             resume = Resume(
                 id=resume_id,
                 user_id=user_id,
                 filename=filename,
                 file_type=ext.lstrip("."),
                 file_size=len(file_bytes),
-                file_path=saved_file_path,
+
                 file_data=base64.b64encode(file_bytes).decode("utf-8"),
                 extracted_text=analysis_data["extractedText"],
                 raw_data=analysis_data,
@@ -293,8 +261,7 @@ async def batch_upload_resumes(
                 is_active=False,
             )
             db.add(resume)
-            db.commit()
-            db.refresh(resume)
+            db.flush()
 
             for s in analysis_data.get("technicalSkills", []):
                 db.add(ResumeSkill(
@@ -323,9 +290,10 @@ async def batch_upload_resumes(
             latest_analysis = analysis_data
 
         except Exception as e:
+            db.rollback()
             failed.append({
                 "filename": filename,
-                "error": str(e),
+                "error": str(e) if isinstance(e, (PDFParseError, DOCXParseError)) else "Could not process this file.",
             })
 
     # Set the most recently uploaded valid resume as active
@@ -345,106 +313,30 @@ async def batch_upload_resumes(
         "activeAnalysis": latest_analysis,
     }
 
-def get_or_create_resume_file(resume: Resume, db: Session) -> Optional[str]:
-    """
-    Ensures an accessible binary file (.pdf or .docx) exists for download and preview.
-    Falls back cleanly to base64 DB blob, workspace root, or auto-generates PDF from text.
-    """
-    # 1. Existing stored path
-    if resume.file_path and os.path.exists(resume.file_path):
-        return resume.file_path
-
-    # 2. Reconstruct from Base64 file_data stored in DB
+def document_response(resume: Resume, disposition: str):
+    media_type = ("application/pdf" if resume.file_type == "pdf" else
+                  "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    name = quote(os.path.basename(resume.filename), safe="")
+    headers = {"Content-Disposition": f"{disposition}; filename*=UTF-8''{name}",
+               "Cache-Control": "private, no-store"}
     if resume.file_data:
-        try:
-            raw_bytes = base64.b64decode(resume.file_data)
-            ext = f".{resume.file_type}" if resume.file_type else ".pdf"
-            tmp_path = os.path.join(tempfile.gettempdir(), f"{resume.id}_{resume.filename or 'resume'}")
-            if not tmp_path.endswith(ext):
-                tmp_path = f"{tmp_path}{ext}"
-            with open(tmp_path, "wb") as out_f:
-                out_f.write(raw_bytes)
-            resume.file_path = tmp_path
-            db.commit()
-            return tmp_path
-        except Exception as err:
-            print(f"Failed to decode base64 file data for resume {resume.id}: {err}")
+        return Response(base64.b64decode(resume.file_data), media_type=media_type, headers=headers)
+    # Older installations stored the original document only in their upload directory.
+    if resume.file_path:
+        path = os.path.realpath(resume.file_path)
+        root = os.path.realpath(settings.UPLOAD_DIR)
+        if path.startswith(root + os.sep) and os.path.isfile(path):
+            return FileResponse(path, media_type=media_type, headers=headers)
+    raise HTTPException(status_code=404, detail="Original resume document is unavailable.")
 
-    # 3. Check upload directory
-    try:
-        os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-        candidate_names = [
-            f"{resume.id}_{resume.filename}",
-            resume.filename or "",
-            f"{resume.id}.pdf",
-            f"{resume.id}.docx",
-        ]
-        for cname in candidate_names:
-            if cname:
-                cpath = os.path.join(settings.UPLOAD_DIR, cname)
-                if os.path.exists(cpath):
-                    resume.file_path = cpath
-                    db.commit()
-                    return cpath
-    except OSError:
-        pass
-
-    # 4. Check workspace roots and Resume/ folder for matching names or Dhruv_Resume
-    search_paths = [
-        os.path.join(settings.BASE_DIR, resume.filename or ""),
-        os.path.join(settings.BASE_DIR, "Resume", resume.filename or ""),
-        os.path.join(settings.BASE_DIR, "Dhruv_Resume.pdf"),
-        os.path.join(settings.BASE_DIR, "Resume", "Dhruv_Resume.pdf"),
-    ]
-    for sp in search_paths:
-        if sp and os.path.exists(sp) and os.path.isfile(sp):
-            resume.file_path = sp
-            db.commit()
-            return sp
-
-    # 5. Fallback: generate PDF from extracted_text or raw_data
-    text_content = resume.extracted_text
-    if not text_content and resume.raw_data:
-        text_content = resume.raw_data.get("extractedText", "")
-
-    if text_content:
-        gen_filename = f"{resume.id}_{resume.filename if (resume.filename and resume.filename.endswith('.pdf')) else 'resume.pdf'}"
-        try:
-            gen_dir = settings.UPLOAD_DIR if os.access(settings.UPLOAD_DIR, os.W_OK) else tempfile.gettempdir()
-        except Exception:
-            gen_dir = tempfile.gettempdir()
-        gen_path = os.path.join(gen_dir, gen_filename)
-        try:
-            import fitz
-            doc = fitz.open()
-            lines = text_content.split("\n")
-            page = doc.new_page()
-            y = 50
-            for line in lines:
-                if y > 780:
-                    page = doc.new_page()
-                    y = 50
-                page.insert_text((50, y), line[:120], fontsize=9.5)
-                y += 13
-            doc.save(gen_path)
-            doc.close()
-            resume.file_path = gen_path
-            db.commit()
-            return gen_path
-        except Exception as e:
-            print(f"Failed to generate fallback PDF for resume {resume.id}: {e}")
-
-    return None
 
 @router.get("")
 def list_resumes(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """Lists resumes for current user or recent active resumes."""
-    query = db.query(Resume)
-    if current_user:
-        query = query.filter(Resume.user_id == current_user.id)
+    query = db.query(Resume).filter(Resume.user_id == current_user.id)
     resumes = query.order_by(Resume.created_at.desc()).all()
     
     results = []
@@ -468,6 +360,7 @@ class CompareRequest(BaseModel):
 @router.post("/compare")
 def compare_resumes(
     body: CompareRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
@@ -480,8 +373,8 @@ def compare_resumes(
             detail="At least 2 resume IDs are required for comparison.",
         )
 
-    resumes = db.query(Resume).filter(Resume.id.in_(body.resume_ids)).all()
-    if len(resumes) < 2:
+    resumes = db.query(Resume).filter(Resume.user_id == current_user.id, Resume.id.in_(body.resume_ids)).all()
+    if len(resumes) < 2 or len(resumes) != len(set(body.resume_ids)):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Fewer than 2 valid resumes were found for the provided IDs.",
@@ -574,9 +467,9 @@ def compare_resumes(
     }
 
 @router.get("/{resume_id}/analysis")
-def get_resume_analysis(resume_id: str, db: Session = Depends(get_db)):
+def get_resume_analysis(resume_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Retrieves full parsed analysis object for a specific resume."""
-    resume = db.query(Resume).filter(Resume.id == resume_id).first()
+    resume = db.query(Resume).filter(Resume.id == resume_id, Resume.user_id == current_user.id).first()
     if not resume:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
     
@@ -590,83 +483,36 @@ def get_resume_analysis(resume_id: str, db: Session = Depends(get_db)):
 def download_resume(
     resume_id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Downloads the raw resume document (.pdf or .docx)."""
-    resume = db.query(Resume).filter(Resume.id == resume_id).first()
+    resume = db.query(Resume).filter(Resume.id == resume_id, Resume.user_id == current_user.id).first()
     if not resume:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
 
-    file_path = get_or_create_resume_file(resume, db)
-    if not file_path or not os.path.exists(file_path):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Resume document file not found on server.",
-        )
-
-    ext = os.path.splitext(file_path)[1].lower()
-    media_type = (
-        "application/pdf"
-        if ext == ".pdf"
-        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    )
-    dl_filename = resume.filename if resume.filename else f"resume{ext}"
-    if not dl_filename.endswith(ext):
-        dl_filename = f"{dl_filename}{ext}"
-
-    return FileResponse(
-        path=file_path,
-        media_type=media_type,
-        filename=dl_filename,
-        headers={
-            "Content-Disposition": f'attachment; filename="{dl_filename}"',
-            "Access-Control-Expose-Headers": "Content-Disposition",
-        },
-    )
+    return document_response(resume, "attachment")
 
 @router.get("/{resume_id}/preview")
 def preview_resume(
     resume_id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Previews the resume document inline in browser."""
-    resume = db.query(Resume).filter(Resume.id == resume_id).first()
+    resume = db.query(Resume).filter(Resume.id == resume_id, Resume.user_id == current_user.id).first()
     if not resume:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
 
-    file_path = get_or_create_resume_file(resume, db)
-    if not file_path or not os.path.exists(file_path):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Resume document file not found on server.",
-        )
-
-    ext = os.path.splitext(file_path)[1].lower()
-    media_type = (
-        "application/pdf"
-        if ext == ".pdf"
-        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    )
-    preview_filename = resume.filename if resume.filename else f"resume{ext}"
-
-    return FileResponse(
-        path=file_path,
-        media_type=media_type,
-        headers={
-            "Content-Disposition": f'inline; filename="{preview_filename}"',
-            "Access-Control-Expose-Headers": "Content-Disposition",
-        },
-    )
+    return document_response(resume, "inline")
 
 @router.delete("/{resume_id}")
 def delete_resume(
     resume_id: str,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """Deletes a resume and its associated data and files."""
-    query = db.query(Resume).filter(Resume.id == resume_id)
-    if current_user:
-        query = query.filter(Resume.user_id == current_user.id)
+    query = db.query(Resume).filter(Resume.id == resume_id).filter(Resume.user_id == current_user.id)
     resume = query.first()
     if not resume:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
@@ -686,7 +532,7 @@ def delete_resume(
 @router.post("/sample")
 def seed_sample_resume(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """Generates a full real analysis from a built-in benchmark software engineering resume."""
     sample_resume_text = """
@@ -737,29 +583,14 @@ PR-Sentinel: Automated Pull Request Quality & Security Bot
     # Process PDF through the full real parsing and analysis pipeline
     analysis = process_resume_content("Marcus_Vance_Resume.pdf", pdf_bytes)
     
-    user_id = current_user.id if current_user else None
+    user_id = current_user.id
     resume_id = str(uuid.uuid4())
-    sample_path = None
-    try:
-        os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-        sample_path = os.path.join(settings.UPLOAD_DIR, f"{resume_id}_Marcus_Vance_Resume.pdf")
-        with open(sample_path, "wb") as f:
-            f.write(pdf_bytes)
-    except OSError:
-        sample_path = os.path.join(tempfile.gettempdir(), f"{resume_id}_Marcus_Vance_Resume.pdf")
-        try:
-            with open(sample_path, "wb") as f:
-                f.write(pdf_bytes)
-        except Exception:
-            sample_path = None
-
     resume = Resume(
         id=resume_id,
         user_id=user_id,
         filename="Marcus_Vance_Resume.pdf",
         file_type="pdf",
         file_size=len(pdf_bytes),
-        file_path=sample_path,
         file_data=base64.b64encode(pdf_bytes).decode("utf-8"),
         extracted_text=sample_resume_text,
         raw_data=analysis,
