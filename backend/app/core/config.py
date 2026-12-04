@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     BASE_DIR: str = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     UPLOAD_DIR: str = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "uploads"))
 
-    model_config = {"env_file": ".env", "extra": "allow"}
+    model_config = {"env_file": ".env", "env_ignore_empty": True, "extra": "allow"}
 
     @field_validator("ACCESS_TOKEN_EXPIRE_MINUTES", mode="before")
     @classmethod
