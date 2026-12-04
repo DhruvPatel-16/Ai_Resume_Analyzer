@@ -1,0 +1,34 @@
+name: Vercel build and PostgreSQL API tests
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: resume_test
+          POSTGRES_PASSWORD: test_only
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      VERCEL: "1"
+      DATABASE_URL: postgresql://postgres:test_only@localhost:5432/resume_test?sslmode=disable
+      SECRET_KEY: ephemeral-ci-only-key-for-the-isolated-test-database
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci && npm run build
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest backend/tests -q
