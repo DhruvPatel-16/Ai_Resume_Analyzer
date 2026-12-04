@@ -43,6 +43,8 @@ interface BatchItem {
   error?: string;
 }
 
+const maxUploadMB = Number(import.meta.env.VITE_MAX_UPLOAD_MB);
+
 const processingSteps = [
   { id: 1, label: "Extracting text from PDF/DOCX", icon: <FileText size={14} />, color: "#3b82f6" },
   { id: 2, label: "Cleaning and normalizing text", icon: <Cpu size={14} />, color: "#38bdf8" },
@@ -86,8 +88,8 @@ export default function UploadPage({ onNavigate }: UploadPageProps) {
       setState("error");
       return;
     }
-    if (rawFile.size > 10 * 1024 * 1024) {
-      setError("File too large. Maximum size is 10MB.");
+    if (rawFile.size > maxUploadMB * 1024 * 1024) {
+      setError(`File too large. Maximum size is ${maxUploadMB} MiB.`);
       setState("error");
       return;
     }
@@ -145,13 +147,13 @@ export default function UploadPage({ onNavigate }: UploadPageProps) {
           status: "error",
           error: "Unsupported format (must be .pdf or .docx)",
         });
-      } else if (f.size > 10 * 1024 * 1024) {
+      } else if (f.size > maxUploadMB * 1024 * 1024) {
         initialItems.push({
           id: `item-${i}-${Date.now()}`,
           name: f.name,
           size: sizeStr,
           status: "error",
-          error: "File exceeds 10MB limit",
+          error: `File exceeds the ${maxUploadMB} MiB limit`,
         });
       } else {
         validFiles.push(f);
@@ -402,7 +404,7 @@ export default function UploadPage({ onNavigate }: UploadPageProps) {
                 <span className="text-xs text-primary font-medium border border-primary/30 rounded-md px-2.5 py-0.5 bg-primary/10">
                   ⚡ Multiple Files Supported
                 </span>
-                <span className="text-xs text-muted-foreground">Max 10MB each</span>
+                <span className="text-xs text-muted-foreground">Max {maxUploadMB} MiB each</span>
               </div>
             </div>
           </div>
