@@ -112,12 +112,8 @@ export const api = {
         body: formData,
       });
     },
-    uploadBatch: (files: File[]) => {
-      const formData = new FormData();
-      files.forEach((f) => {
-        formData.append("files", f);
-      });
-      return request<{
+    uploadBatch: async (files: File[]) => {
+      type BatchResult = {
         total: number;
         successful: number;
         failed: number;
@@ -133,10 +129,28 @@ export const api = {
         }>;
         errors: Array<{ filename: string; error: string }>;
         activeAnalysis: any;
-      }>("/resumes/batch-upload", {
-        method: "POST",
-        body: formData,
-      });
+      };
+      const combined: BatchResult = {
+        total: files.length, successful: 0, failed: 0, resumes: [], errors: [], activeAnalysis: null,
+      };
+      // Each multipart request stays within Vercel's function payload limit.
+      for (const file of files) {
+        const formData = new FormData();
+        formData.append("files", file);
+        try {
+          const result = await request<BatchResult>("/resumes/batch-upload", {
+            method: "POST", body: formData,
+          });
+          combined.resumes.push(...result.resumes);
+          combined.errors.push(...result.errors);
+          if (result.activeAnalysis) combined.activeAnalysis = result.activeAnalysis;
+        } catch (err) {
+          combined.errors.push({ filename: file.name, error: err instanceof Error ? err.message : "Upload failed" });
+        }
+      }
+      combined.successful = combined.resumes.length;
+      combined.failed = combined.errors.length;
+      return combined;
     },
     sample: () =>
       request<any>("/resumes/sample", {
