@@ -19,6 +19,8 @@ if on_vercel and url.get_backend_name() != "postgresql":
 
 engine_options = {"hide_parameters": True}
 if url.get_backend_name() == "postgresql":
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+psycopg2")
     # Prisma-specific pooler options in Marketplace URLs are not libpq parameters.
     url = url.difference_update_query(["pgbouncer", "connection_limit"])
     if on_vercel and "sslmode" not in url.query:
