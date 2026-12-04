@@ -5,6 +5,9 @@ import path from 'node:path'
 
 // Vite configuration
 export default defineConfig({
+  define: {
+    "import.meta.env.VITE_MAX_UPLOAD_MB": JSON.stringify(process.env.VERCEL ? 4 : 10),
+  },
   plugins: [
     react(),
     tailwindcss(),

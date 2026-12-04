@@ -1,7 +1,7 @@
 import os
 from typing import List, Union
 from pydantic_settings import BaseSettings
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "AI Resume Analyzer & Job Matcher"
@@ -11,7 +11,10 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     
     # Database: default SQLite for zero-config out-of-the-box local execution
-    DATABASE_URL: str = "sqlite:///./resume_analyzer.db"
+    DATABASE_URL: str = Field(
+        default="sqlite:///./resume_analyzer.db",
+        validation_alias=AliasChoices("DATABASE_URL", "POSTGRES_URL"),
+    )
     
     # Optional LLM Integration (OpenAI-compatible or Gemini)
     LLM_API_KEY: str = ""
@@ -37,7 +40,7 @@ class Settings(BaseSettings):
     BASE_DIR: str = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     UPLOAD_DIR: str = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "uploads"))
 
-    model_config = {"env_file": ".env", "extra": "allow"}
+    model_config = {"env_file": ".env", "env_ignore_empty": True, "extra": "allow"}
 
     @field_validator("ACCESS_TOKEN_EXPIRE_MINUTES", mode="before")
     @classmethod
@@ -94,3 +97,6 @@ class Settings(BaseSettings):
         return origins
 
 settings = Settings()
+if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
+    if len(settings.SECRET_KEY.strip()) < 32 or settings.SECRET_KEY.startswith("supersecret"):
+        raise RuntimeError("Set SECRET_KEY to a random secret of at least 32 characters in Vercel.")

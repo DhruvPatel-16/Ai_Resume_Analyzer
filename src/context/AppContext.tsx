@@ -73,7 +73,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [recommendations, setRecommendations] = useState(sample.recommendations);
   const [skillRoadmap, setSkillRoadmap] = useState(sample.skillRoadmap);
   const [bulletImprovements, setBulletImprovements] = useState(sample.bulletImprovements);
-  const [resumeHistory, setResumeHistory] = useState(sample.resumeHistory);
+  const [resumeHistory, setResumeHistory] = useState<typeof sample.resumeHistory>([]);
   const [scoreHistory, setScoreHistory] = useState(sample.scoreHistory);
   const [selectedCompareIds, setSelectedCompareIds] = useState<string[]>([]);
 
@@ -95,28 +95,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Token invalid or backend offline, fall back to guest
       }
 
-      // Check if backend has recent active resume & sync history
-      try {
-        const [dash, list] = await Promise.all([
-          api.dashboard.get().catch(() => null),
-          api.resumes.list().catch(() => []),
-        ]);
-        if (dash && dash.hasResume && dash.activeAnalysis) {
-          applyAnalysisData(dash.activeAnalysis);
-          if (dash.scoreHistory && dash.scoreHistory.length > 0) {
-            setScoreHistory(dash.scoreHistory);
-          }
-        }
-        if (list && list.length > 0) {
-          setResumeHistory(list);
-        }
-      } catch {
-        // Backend not ready yet or offline
-      }
     };
-
     checkSession();
   }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    Promise.all([api.dashboard.get(), api.resumes.list()]).then(([dash, list]) => {
+      if (cancelled) return;
+      if (dash.activeAnalysis) applyAnalysisData(dash.activeAnalysis);
+      setScoreHistory(dash.scoreHistory);
+      setResumeHistory(list);
+    }).catch((err) => {
+      if (!cancelled) setError(err.message || "Could not load your saved resumes.");
+    });
+    return () => { cancelled = true; };
+  }, [isAuthenticated]);
 
   const applyAnalysisData = (data: any) => {
     setIsRealData(true);
@@ -152,12 +147,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (data.skillRoadmap) setSkillRoadmap(data.skillRoadmap);
     if (data.keywords && data.keywords.length > 0) setKeywords(data.keywords);
 
-    // Refresh history list
-    api.resumes.list().then((list) => {
-      if (list && list.length > 0) {
-        setResumeHistory(list);
-      }
-    }).catch(() => {});
   };
 
   const login = async (email: string, pass: string) => {
@@ -206,6 +195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToken(null);
     setIsAuthenticated(false);
     setCurrentUser(sample.currentUser);
+    window.location.reload(); // Clear all account-specific analysis held in React state.
   };
 
   const uploadResume = async (file: File) => {
@@ -214,6 +204,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const analysis = await api.resumes.upload(file);
       applyAnalysisData(analysis);
+      setResumeHistory(await api.resumes.list());
     } catch (err: any) {
       setError(err.message || "Failed to upload and analyze resume.");
       throw err;
@@ -231,7 +222,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         applyAnalysisData(res.activeAnalysis);
       }
       const list = await api.resumes.list();
-      if (list && list.length > 0) {
+      if (list) {
         setResumeHistory(list);
       }
       return res;
@@ -249,6 +240,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const analysis = await api.resumes.sample();
       applyAnalysisData(analysis);
+      setResumeHistory(await api.resumes.list());
     } catch (err: any) {
       setError(err.message || "Failed to load sample resume.");
       throw err;
@@ -313,7 +305,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshHistory = async () => {
     try {
       const list = await api.resumes.list();
-      if (list && list.length > 0) {
+      if (list) {
         setResumeHistory(list);
       }
     } catch (err: any) {
